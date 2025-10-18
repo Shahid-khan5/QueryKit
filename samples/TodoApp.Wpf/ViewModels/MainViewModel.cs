@@ -12,7 +12,7 @@ namespace TodoApp.Wpf.ViewModels;
 /// Main ViewModel for the Todo application.
 /// Demonstrates automatic query reactivity based on property changes.
 /// </summary>
-public partial class MainViewModel : ObservableObject
+public partial class MainViewModel : ObservableObject, IDisposable
 {
     private readonly TodoQueryContext _query;
 
@@ -215,5 +215,21 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(IsFetching));
         OnPropertyChanged(nameof(ErrorMessage));
         OnPropertyChanged(nameof(HasError));
+    }
+
+    public void Dispose()
+    {
+        // Unsubscribe from query events
+        if (Todos != null)
+        {
+            Todos.PropertyChanged -= OnTodosQueryChanged;
+            Todos.Dispose();
+        }
+
+        // Dispose mutations to clean up resources
+        (_query.CreateTodo as IDisposable)?.Dispose();
+        (_query.UpdateTodo as IDisposable)?.Dispose();
+        (_query.DeleteTodo as IDisposable)?.Dispose();
+        (_query.ToggleTodo as IDisposable)?.Dispose();
     }
 }

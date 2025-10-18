@@ -7,6 +7,10 @@ using TodoApp.Wpf.Services;
 
 namespace TodoApp.Wpf.Data;
 
+public class TodoDto
+{
+    public string Name { get; set; }
+}
 /// <summary>
 /// QueryContext for managing all todo-related queries and mutations.
 /// This is the central place where data fetching logic is defined.

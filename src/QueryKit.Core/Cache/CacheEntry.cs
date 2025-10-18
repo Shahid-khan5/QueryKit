@@ -2,19 +2,25 @@ namespace QueryKit.Core.Cache;
 
 /// <summary>
 /// Represents a cached query result with metadata about freshness and expiration.
+/// Immutable to prevent race conditions in multi-threaded access.
 /// </summary>
 internal sealed class CacheEntry<T>
 {
-    public T Data { get; set; }
-    public DateTime CachedAt { get; set; }
-    public DateTime LastAccessedAt { get; set; }
-    public CacheOptions Options { get; set; }
+    public T Data { get; }
+    public DateTime CachedAt { get; }
+    public DateTime LastAccessedAt { get; }
+    public CacheOptions Options { get; }
 
     public CacheEntry(T data, CacheOptions options)
+        : this(data, DateTime.UtcNow, DateTime.UtcNow, options)
+    {
+    }
+
+    private CacheEntry(T data, DateTime cachedAt, DateTime lastAccessedAt, CacheOptions options)
     {
         Data = data;
-        CachedAt = DateTime.UtcNow;
-        LastAccessedAt = DateTime.UtcNow;
+        CachedAt = cachedAt;
+        LastAccessedAt = lastAccessedAt;
         Options = options;
     }
 
@@ -29,10 +35,18 @@ internal sealed class CacheEntry<T>
     public bool IsExpired => DateTime.UtcNow - LastAccessedAt > Options.CacheTime;
 
     /// <summary>
-    /// Updates the last accessed time to prevent garbage collection.
+    /// Creates a new entry with updated last accessed time.
     /// </summary>
-    public void Touch()
+    public CacheEntry<T> Touch()
     {
-        LastAccessedAt = DateTime.UtcNow;
+        return new CacheEntry<T>(Data, CachedAt, DateTime.UtcNow, Options);
+    }
+
+    /// <summary>
+    /// Creates a new entry with updated data.
+    /// </summary>
+    public CacheEntry<T> WithData(T newData)
+    {
+        return new CacheEntry<T>(newData, DateTime.UtcNow, DateTime.UtcNow, Options);
     }
 }

@@ -6,6 +6,12 @@ namespace QueryKit.Core.Cache;
 /// Singleton cache manager that stores and manages query results across the application.
 /// Thread-safe and supports automatic garbage collection of expired entries.
 /// </summary>
+/// <remarks>
+/// DEPRECATED: Use ICacheProvider implementations instead (InMemoryCacheProvider, RedisCacheProvider, etc.).
+/// This class is kept for backward compatibility and will be removed in a future version.
+/// Configure your cache provider using QueryKitConfiguration.
+/// </remarks>
+[Obsolete("Use ICacheProvider implementations via QueryKitConfiguration instead. This will be removed in v2.0.")]
 public sealed class CacheManager
 {
     private static readonly Lazy<CacheManager> _instance = new(() => new CacheManager());
@@ -22,6 +28,7 @@ public sealed class CacheManager
     /// <summary>
     /// Gets the singleton instance of the cache manager.
     /// </summary>
+    [Obsolete("Use QueryKitConfiguration.Instance.CacheProvider instead.")]
     public static CacheManager Instance => _instance.Value;
 
     /// <summary>
@@ -38,8 +45,11 @@ public sealed class CacheManager
                 return null;
             }
 
-            entry.Touch();
-            return (entry.Data, entry.IsStale);
+            // Update with touched entry (immutable update)
+            var touchedEntry = entry.Touch();
+            _cache.TryUpdate(key, touchedEntry, entry);
+            
+            return (touchedEntry.Data, touchedEntry.IsStale);
         }
 
         return null;
@@ -60,15 +70,20 @@ public sealed class CacheManager
     /// <returns>True if the entry was found and updated, false otherwise.</returns>
     public bool Update<T>(string key, Func<T, T> updater)
     {
-        if (_cache.TryGetValue(key, out var obj) && obj is CacheEntry<T> entry)
+        while (true)
         {
-            entry.Data = updater(entry.Data);
-            entry.CachedAt = DateTime.UtcNow;
-            entry.Touch();
-            return true;
-        }
+            if (!_cache.TryGetValue(key, out var obj) || obj is not CacheEntry<T> entry)
+                return false;
 
-        return false;
+            var newData = updater(entry.Data);
+            var newEntry = entry.WithData(newData);
+            
+            // Atomic compare-and-swap to prevent race conditions
+            if (_cache.TryUpdate(key, newEntry, entry))
+                return true;
+            
+            // Another thread modified it, retry
+        }
     }
 
     /// <summary>

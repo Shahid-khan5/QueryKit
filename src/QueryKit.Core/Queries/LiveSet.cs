@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Linq.Expressions;
-using System.Reflection;
+using System.Reactive.Linq;
+using Microsoft.Extensions.Logging;
 using QueryKit.Core.Cache;
 
 namespace QueryKit.Core.Queries;
@@ -96,6 +97,8 @@ public class ParameterizedQuery<T, TParams> : IParameterizedQuery<T>
 
     public ILiveQuery<T> AsLive(INotifyPropertyChanged viewModel)
     {
+        var logger = QueryKitConfiguration.Instance.LoggerFactory.CreateLogger<ParameterizedQuery<T, TParams>>();
+        
         // Create the live query with a dynamic cache key selector
         var query = new LiveQuery<T>(
             cacheKey: _keyBuilder(_paramsSelector()),
@@ -109,25 +112,52 @@ public class ParameterizedQuery<T, TParams> : IParameterizedQuery<T>
             cacheKeySelector: () => _keyBuilder(_paramsSelector())
         );
 
-        // DEBUG: Log tracked properties
-        System.Diagnostics.Debug.WriteLine($"[QueryKit] Tracking properties: {string.Join(", ", _propertyDependencies)}");
+        logger.LogDebug("Tracking properties: {Properties}", string.Join(", ", _propertyDependencies));
 
-        // Subscribe to property changes - this is the MAGIC!
-        viewModel.PropertyChanged += async (sender, e) =>
-        {
-            System.Diagnostics.Debug.WriteLine($"[QueryKit] Property changed: {e.PropertyName}");
-            
-            // Only react if one of our tracked properties changed
-            if (e.PropertyName != null && _propertyDependencies.Contains(e.PropertyName))
+        // Use Rx.NET for clean, memory-safe subscription management
+        var propertyChanges = Observable
+            .FromEventPattern<PropertyChangedEventHandler, PropertyChangedEventArgs>(
+                h => viewModel.PropertyChanged += h,
+                h => viewModel.PropertyChanged -= h)
+            .Where(e => e.EventArgs.PropertyName != null && 
+                       _propertyDependencies.Contains(e.EventArgs.PropertyName))
+            .Select(e => e.EventArgs.PropertyName!)
+            .Do(propName => logger.LogDebug("Property changed: {PropertyName}, triggering refetch", propName));
+
+        // Subscribe and handle property changes
+        var subscription = propertyChanges.Subscribe(
+            async propName =>
             {
-                System.Diagnostics.Debug.WriteLine($"[QueryKit] Triggering refetch for: {e.PropertyName}");
-                // Update the cache key and refetch if needed
-                await query.UpdateCacheKeyAsync();
-            }
-        };
+                try
+                {
+                    await query.UpdateCacheKeyAsync();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Error updating cache key for property {PropertyName}", propName);
+                }
+            },
+            ex => logger.LogError(ex, "Error in property change stream"));
 
-        // Initial fetch
-        _ = query.FetchAsync();
+        // Register cleanup - this ensures proper unsubscription
+        query.SetAdditionalDispose(() =>
+        {
+            subscription.Dispose();
+            logger.LogDebug("Unsubscribed from ViewModel property changes");
+        });
+
+        // Initial fetch with proper error handling
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await query.FetchAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Initial fetch failed");
+            }
+        });
 
         return query;
     }

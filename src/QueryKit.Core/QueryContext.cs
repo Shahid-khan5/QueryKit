@@ -11,11 +11,11 @@ namespace QueryKit.Core;
 /// </summary>
 public abstract class QueryContext
 {
-    protected CacheManager Cache { get; }
+    protected ICacheProvider Cache { get; }
 
     protected QueryContext()
     {
-        Cache = CacheManager.Instance;
+        Cache = QueryKitConfiguration.Instance.CacheProvider;
     }
 
     /// <summary>
@@ -54,25 +54,25 @@ public abstract class QueryContext
     /// <summary>
     /// Invalidates all queries with keys matching the predicate.
     /// </summary>
-    protected void InvalidateQueries(Func<string, bool> predicate)
+    protected async Task InvalidateQueriesAsync(Func<string, bool> predicate, CancellationToken cancellationToken = default)
     {
-        Cache.InvalidateWhere(predicate);
+        await Cache.RemoveWhereAsync(predicate, cancellationToken);
     }
 
     /// <summary>
     /// Invalidates all queries with keys starting with the specified prefix.
     /// </summary>
+    protected async Task InvalidatePrefixAsync(string prefix, CancellationToken cancellationToken = default)
+    {
+        await Cache.RemoveWhereAsync(key => key.StartsWith(prefix, StringComparison.Ordinal), cancellationToken);
+    }
+    
+    /// <summary>
+    /// Synchronous version for backward compatibility. Prefer async version.
+    /// </summary>
     protected void InvalidatePrefix(string prefix)
     {
-        Cache.InvalidatePrefix(prefix);
-    }
-
-    /// <summary>
-    /// Clears all cached query data.
-    /// </summary>
-    protected void ClearCache()
-    {
-        Cache.Clear();
+        _ = Cache.RemoveWhereAsync(key => key.StartsWith(prefix, StringComparison.Ordinal), default);
     }
 }
 

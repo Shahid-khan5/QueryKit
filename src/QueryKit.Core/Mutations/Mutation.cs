@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using QueryKit.Core.Cache;
 
 namespace QueryKit.Core.Mutations;
@@ -7,7 +9,7 @@ namespace QueryKit.Core.Mutations;
 /// <summary>
 /// Core implementation of IMutation that handles execution, optimistic updates, and rollback.
 /// </summary>
-public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
+public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>, IDisposable
 {
     private readonly Func<TParams, Task<TResult>> _mutationFn;
     private readonly Func<TParams, TResult>? _optimisticFn;
@@ -15,7 +17,8 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
     private readonly Action<Exception, TParams>? _onError;
     private readonly Action<TResult, TParams>? _onSettled;
     private readonly string[]? _invalidates;
-    private readonly CacheManager _cache;
+    private readonly ICacheProvider _cache;
+    private readonly ILogger _logger;
 
     private TResult? _data;
     private Exception? _error;
@@ -27,6 +30,8 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
 
     private readonly SemaphoreSlim _executionLock = new(1, 1);
     private readonly List<Action> _rollbackActions = new();
+    private CancellationTokenSource? _lifecycleCts;
+    private bool _disposed;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -44,7 +49,9 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
         _onError = onError;
         _onSettled = onSettled;
         _invalidates = invalidates;
-        _cache = CacheManager.Instance;
+        _cache = QueryKitConfiguration.Instance.CacheProvider;
+        _logger = QueryKitConfiguration.Instance.LoggerFactory.CreateLogger<Mutation<TResult, TParams>>();
+        _lifecycleCts = new CancellationTokenSource();
     }
 
     public TResult? Data
@@ -93,7 +100,13 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
 
     public async Task<MutationResult<TResult>> ExecuteAsync(TParams parameters)
     {
-        await _executionLock.WaitAsync();
+        if (_disposed)
+        {
+            _logger.LogWarning("ExecuteAsync called on disposed mutation");
+            throw new ObjectDisposedException(nameof(Mutation<TResult, TParams>));
+        }
+
+        await _executionLock.WaitAsync(_lifecycleCts?.Token ?? default);
         try
         {
             return await ExecuteInternalAsync(parameters);
@@ -143,6 +156,8 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
 
         try
         {
+            _logger.LogInformation("Executing mutation with parameters: {Parameters}", parameters);
+
             // Execute mutation
             var result = await _mutationFn(parameters);
 
@@ -160,13 +175,18 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
             {
                 foreach (var key in _invalidates)
                 {
-                    if (key.EndsWith("*"))
+                    if (key.EndsWith("*") || key.EndsWith(":"))
                     {
-                        _cache.InvalidatePrefix(key.TrimEnd('*'));
+                        var prefix = key.TrimEnd('*', ':');
+                        _logger.LogDebug("Invalidating cache with prefix: {Prefix}", prefix);
+                        await _cache.RemoveWhereAsync(
+                            k => k.StartsWith(prefix, StringComparison.Ordinal),
+                            _lifecycleCts?.Token ?? default);
                     }
                     else
                     {
-                        _cache.Invalidate(key);
+                        _logger.LogDebug("Invalidating cache key: {Key}", key);
+                        await _cache.RemoveAsync(key, _lifecycleCts?.Token ?? default);
                     }
                 }
             }
@@ -174,10 +194,13 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
             // Trigger settled callback
             _onSettled?.Invoke(result, parameters);
 
+            _logger.LogInformation("Mutation completed successfully");
             return MutationResult<TResult>.Success(result);
         }
         catch (Exception ex)
         {
+            _logger.LogError(ex, "Mutation failed");
+
             // Rollback optimistic updates
             foreach (var rollback in _rollbackActions)
             {
@@ -185,9 +208,9 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
                 {
                     rollback();
                 }
-                catch
+                catch (Exception rollbackEx)
                 {
-                    // Ignore rollback errors
+                    _logger.LogWarning(rollbackEx, "Rollback action failed");
                 }
             }
 
@@ -228,5 +251,23 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        _logger.LogDebug("Disposing mutation");
+
+        // Cancel any pending operations
+        _lifecycleCts?.Cancel();
+        _lifecycleCts?.Dispose();
+        
+        // Dispose locks
+        _executionLock?.Dispose();
+
+        // Clear callbacks
+        _rollbackActions.Clear();
     }
 }
