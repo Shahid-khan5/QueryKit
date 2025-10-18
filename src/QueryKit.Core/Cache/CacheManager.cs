@@ -88,7 +88,8 @@ public sealed class CacheManager
         var keysToRemove = _cache.Keys.Where(predicate).ToList();
         foreach (var key in keysToRemove)
         {
-            Invalidate(key);
+            _cache.TryRemove(key, out _);
+            NotifyInvalidation(key);
         }
     }
 
@@ -97,7 +98,14 @@ public sealed class CacheManager
     /// </summary>
     public void InvalidatePrefix(string prefix)
     {
-        InvalidateWhere(key => key.StartsWith(prefix, StringComparison.Ordinal));
+        var keysToRemove = _cache.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+        System.Diagnostics.Debug.WriteLine($"[CacheManager] InvalidatePrefix: {prefix} - Found {keysToRemove.Count} keys to invalidate");
+        foreach (var key in keysToRemove)
+        {
+            System.Diagnostics.Debug.WriteLine($"[CacheManager] Invalidating key: {key}");
+            _cache.TryRemove(key, out _);
+            NotifyInvalidation(key);
+        }
     }
 
     /// <summary>
@@ -179,16 +187,22 @@ public sealed class CacheManager
     {
         if (_invalidationCallbacks.TryGetValue(key, out var callbacks))
         {
+            System.Diagnostics.Debug.WriteLine($"[CacheManager] NotifyInvalidation: {key} - Found {callbacks.Count} callbacks");
             lock (callbacks)
             {
                 foreach (var weakRef in callbacks.ToList())
                 {
                     if (weakRef.TryGetTarget(out var callback))
                     {
+                        System.Diagnostics.Debug.WriteLine($"[CacheManager] Invoking callback for key: {key}");
                         callback();
                     }
                 }
             }
+        }
+        else
+        {
+            System.Diagnostics.Debug.WriteLine($"[CacheManager] NotifyInvalidation: {key} - No callbacks registered");
         }
     }
 }

@@ -29,6 +29,8 @@ public sealed class LiveQuery<T> : ILiveQuery<T>
     private Task? _currentFetch;
     private readonly SemaphoreSlim _fetchLock = new(1, 1);
     private Action? _invalidationUnsubscribe;
+    private Action? _invalidationCallback; // Strong reference to prevent GC
+    private readonly SynchronizationContext? _syncContext; // Capture UI thread context
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -47,6 +49,7 @@ public sealed class LiveQuery<T> : ILiveQuery<T>
         _cacheOptions = cacheOptions ?? CacheOptions.Default;
         _retryOptions = retryOptions ?? RetryOptions.Default;
         _transform = transform;
+        _syncContext = SynchronizationContext.Current; // Capture for UI thread marshalling
 
         // Subscribe to cache invalidation events
         SubscribeToInvalidation();
@@ -58,7 +61,53 @@ public sealed class LiveQuery<T> : ILiveQuery<T>
     private void SubscribeToInvalidation()
     {
         _invalidationUnsubscribe?.Invoke();
-        _invalidationUnsubscribe = _cache.OnInvalidated(_cacheKey, async () => await InvalidateAsync());
+        
+        // Create strong reference to callback to prevent GC
+        _invalidationCallback = () =>
+        {
+            System.Diagnostics.Debug.WriteLine($"[LiveQuery] Cache invalidated for key: {_cacheKey}");
+            
+            // Marshal to UI thread if needed, then fetch
+            if (_syncContext != null)
+            {
+                _syncContext.Post(_ =>
+                {
+                    // Fire-and-forget is OK here because we're on UI thread
+                    // and exceptions will bubble to UI error handlers
+                    _ = InvalidateAndFetchAsync();
+                }, null);
+            }
+            else
+            {
+                // No sync context, fetch on thread pool
+                Task.Run(async () =>
+                {
+                    try
+                    {
+                        await InvalidateAndFetchAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"[LiveQuery] Invalidation fetch failed: {ex.Message}");
+                        // Update error state
+                        Error = ex;
+                        IsError = true;
+                    }
+                });
+            }
+        };
+        
+        _invalidationUnsubscribe = _cache.OnInvalidated(_cacheKey, _invalidationCallback);
+    }
+    
+    /// <summary>
+    /// Helper method to invalidate and fetch in one operation.
+    /// </summary>
+    private async Task InvalidateAndFetchAsync()
+    {
+        _isStale = true;
+        OnPropertyChanged(nameof(IsStale));
+        await FetchAsync(force: true);
     }
 
     public T? Data
@@ -110,6 +159,7 @@ public sealed class LiveQuery<T> : ILiveQuery<T>
 
     public async Task InvalidateAsync()
     {
+        System.Diagnostics.Debug.WriteLine($"[LiveQuery] InvalidateAsync called for key: {_cacheKey}");
         _cache.Invalidate(_cacheKey);
         _isStale = true;
         await FetchAsync(force: true);

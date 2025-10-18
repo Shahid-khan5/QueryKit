@@ -46,6 +46,7 @@ public class TodoQueryContext : QueryContext
     /// </summary>
     public IMutation<Todo, CreateTodoDto> CreateTodo => Mutation<Todo, CreateTodoDto>(
         execute: async (dto) => await _api.CreateTodoAsync(dto),
+        invalidates: ["todos:"],
         onSuccess: (todo, dto) =>
         {
             // Invalidate all todo queries to trigger refetch
