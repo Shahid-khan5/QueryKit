@@ -224,6 +224,9 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>, ID
             // Trigger error callback
             _onError?.Invoke(ex, parameters);
 
+            // Trigger settled callback
+            _onSettled?.Invoke(default!, parameters);
+
             return MutationResult<TResult>.Failure(ex);
         }
     }
@@ -263,7 +266,7 @@ public sealed class Mutation<TResult, TParams> : IMutation<TResult, TParams>, ID
         // Cancel any pending operations
         _lifecycleCts?.Cancel();
         _lifecycleCts?.Dispose();
-        
+
         // Dispose locks
         _executionLock?.Dispose();
 
